@@ -1,3 +1,4 @@
+@available(*, deprecated, message: "The SDK no longer uses this type: getScores returns the API's JSON as text, with every field the API sends. Read that text instead.")
 public struct SahhaScoreFactor: Codable, Sendable {
     let name: String
     /// The API declares `value`, `goal`, `score` and `state` nullable.

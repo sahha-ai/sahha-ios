@@ -269,6 +269,9 @@ private final class NullAPIClient: APIClientProtocol, @unchecked Sendable {
     func sendOptional<T: Decodable>(_ request: APIRequest) async throws -> T? {
         throw SahhaError(message: "typed send is not scripted in NullAPIClient")
     }
+    func sendJSONArray(_ request: APIRequest) async throws -> String {
+        throw SahhaError(message: "typed send is not scripted in NullAPIClient")
+    }
 }
 
 private struct EmptySampleQueryService: HealthKitSampleQueryServiceProtocol {

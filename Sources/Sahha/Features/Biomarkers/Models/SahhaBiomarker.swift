@@ -1,3 +1,4 @@
+@available(*, deprecated, message: "The SDK no longer uses this type: getBiomarkers returns the API's JSON as text, with every field the API sends. Read that text instead.")
 public struct SahhaBiomarker: Codable, Sendable {
     let id: String
     let category: String

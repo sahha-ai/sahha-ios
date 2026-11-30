@@ -11,7 +11,7 @@ final class ScoreService: ScoreServiceProtocol {
         types: Set<SahhaScoreType>,
         startDateTime: String,
         endDateTime: String
-    ) async throws -> [SahhaScore] {
+    ) async throws -> String {
         var queryParameters = [URLQueryItem]()
         types.forEach { type in queryParameters.append(URLQueryItem(name: "types", value: type.rawValue)) }
         queryParameters.append(URLQueryItem(name: "startDateTime", value: startDateTime))
@@ -22,6 +22,6 @@ final class ScoreService: ScoreServiceProtocol {
             queryParameters: queryParameters,
             requiresAuth: true
         )
-        return try await apiClient.send(request)
+        return try await apiClient.sendJSONArray(request)
     }
 }

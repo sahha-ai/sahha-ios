@@ -450,6 +450,8 @@ Sahha.getScores(types: types, startDateTime: sevenDaysAgo, endDateTime: today) {
 }
 ```
 
+> **Note**: `json` is the Sahha API's response as it was sent: a JSON array, with every field the API returns. The Android SDK returns the same values.
+
 ---
 
 ### getBiomarkers(...)
@@ -485,6 +487,8 @@ Sahha.getBiomarkers(
     }
 }
 ```
+
+> **Note**: `json` is the Sahha API's response as it was sent: a JSON array, with every field the API returns. The Android SDK returns the same values.
 
 ---
 

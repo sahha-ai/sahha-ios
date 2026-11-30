@@ -12,7 +12,7 @@ final class BiomarkerService: BiomarkerServiceProtocol {
         types: Set<SahhaBiomarkerType>,
         startDateTime: String,
         endDateTime: String
-    ) async throws -> [SahhaBiomarker] {
+    ) async throws -> String {
         var queryParameters = [URLQueryItem]()
         categories.forEach { category in queryParameters.append(URLQueryItem(name: "categories", value: category.rawValue)) }
         types.forEach { type in queryParameters.append(URLQueryItem(name: "types", value: type.rawValue)) }
@@ -24,6 +24,6 @@ final class BiomarkerService: BiomarkerServiceProtocol {
             queryParameters: queryParameters,
             requiresAuth: true
         )
-        return try await apiClient.send(request)
+        return try await apiClient.sendJSONArray(request)
     }
 }

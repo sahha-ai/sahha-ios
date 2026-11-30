@@ -143,9 +143,9 @@ private final class CapturingBiomarkerService: BiomarkerServiceProtocol, @unchec
         types: Set<SahhaBiomarkerType>,
         startDateTime: String,
         endDateTime: String
-    ) async throws -> [SahhaBiomarker] {
+    ) async throws -> String {
         self.startDateTime = startDateTime
         self.endDateTime = endDateTime
-        return []
+        return "[]"
     }
 }
