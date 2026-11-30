@@ -13,6 +13,8 @@
 # (sandbox by default; production is refused), TEST_RUNNER_SAHHA_APP_ID and
 # TEST_RUNNER_SAHHA_APP_SECRET. The credentials reach the app as environment variables of
 # that one launch, never on a command line, and the app's log redacts them.
+#
+# Without a UDID it uses the one iPhone attached by cable, and stops if there are two.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -32,18 +34,9 @@ if [[ -f "$here/.env.local" ]]; then
 fi
 
 if [[ -z "$udid" ]]; then
-  json="$(mktemp)"
-  xcrun devicectl list devices --json-output "$json" >/dev/null
-  udid="$(python3 -c '
-import json, sys
-devices = json.load(open(sys.argv[1]))["result"]["devices"]
-for d in devices:
-    hw, conn = d.get("hardwareProperties", {}), d.get("connectionProperties", {})
-    if hw.get("reality") == "physical" and hw.get("platform") == "iOS" and conn.get("tunnelState") == "connected":
-        print(hw["udid"]); break
-' "$json")"
-  rm -f "$json"
-  [[ -n "$udid" ]] || { echo "No connected iPhone found. Plug one in, unlock it and trust this Mac." >&2; exit 1; }
+  # pick-phone.py says why when it can't choose.
+  udid="$(python3 "$here/pick-phone.py")" \
+    || { echo "Or name the phone: DeviceTests/wake-check.sh $command <udid>" >&2; exit 1; }
 fi
 echo "Device: $udid"
 

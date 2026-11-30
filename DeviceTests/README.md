@@ -12,9 +12,13 @@ DeviceTests/run.sh
 ```
 
 That generates the Xcode project with Tuist, builds, signs, installs and runs every suite
-on the first connected iPhone, then copies each test's measurements into
+on the iPhone attached by cable, then copies each test's measurements into
 `DeviceTests/results/<timestamp>/`. Pass a UDID and a suite name to narrow it:
 `DeviceTests/run.sh <udid> FirstSyncDeviceTests`.
+
+Without a UDID, `run.sh` and `wake-check.sh` use the one iPhone attached by cable. With
+two attached they stop and list them, and a phone that is only paired over the network is
+never picked: give its UDID.
 
 Needs: Tuist (`brew install tuist`), Xcode signed in to an account in the Sahha team, and
 a phone with Developer Mode on, unlocked and trusted. The first signed build registers
