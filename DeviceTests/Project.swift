@@ -16,15 +16,16 @@ let teamId = Environment.developmentTeam.getString(default: "DFT926V374")
 /// Shared by the wake-check app's Info.plist and the identifier it registers with the SDK.
 let wakeCheckRefreshTask = "ai.sahha.sdk.wakecheck.refresh"
 
-let project = Project(
-    name: "SahhaDeviceTests",
-    packages: [.local(path: "..")],
-    settings: .settings(base: [
-        "DEVELOPMENT_TEAM": .string(teamId),
-        "CODE_SIGN_STYLE": "Automatic",
-        "SWIFT_VERSION": "5.0",
-    ]),
-    targets: [
+/// The SDK a Wake Check build links, which the app records at every launch. The scripts
+/// that build it set TUIST_WAKE_CHECK_BUILD.
+let wakeCheckBuild = Environment.wakeCheckBuild.getString(default: "sdk checkout, commit not recorded")
+
+/// TUIST_WAKE_CHECK_ONLY=1 leaves out the device tests and their host app. upgrade-check.sh
+/// sets it to build Wake Check, with this manifest, against an older SDK release, where
+/// the tests don't exist or wouldn't compile.
+let wakeCheckOnly = Environment.wakeCheckOnly.getBoolean(default: false)
+
+let deviceTestTargets: [Target] = [
         .target(
             name: "SahhaDeviceHost",
             destinations: [.iPhone],
@@ -59,6 +60,9 @@ let project = Project(
                 .package(product: "Sahha"),
             ]
         ),
+]
+
+let wakeCheckTarget: Target =
         .target(
             name: "SahhaWakeCheck",
             destinations: [.iPhone],
@@ -75,6 +79,7 @@ let project = Project(
                 "BGTaskSchedulerPermittedIdentifiers": [.string(wakeCheckRefreshTask)],
                 "UIBackgroundModes": ["fetch"],
                 "SahhaWakeCheckRefreshTask": .string(wakeCheckRefreshTask),
+                "SahhaWakeCheckBuild": .string(wakeCheckBuild),
             ]),
             sources: ["WakeCheck/**"],
             entitlements: .dictionary([
@@ -85,9 +90,9 @@ let project = Project(
             dependencies: [
                 .package(product: "Sahha"),
             ]
-        ),
-    ],
-    schemes: [
+        )
+
+let deviceTestSchemes: [Scheme] = [
         // Declared rather than left to Tuist's generated default, to pin one thing: the
         // suites run one at a time. Every suite shares this app's HealthKit store,
         // keychain and live test profile, and `.serialized` only orders tests within a
@@ -102,11 +107,24 @@ let project = Project(
                 configuration: .debug
             )
         ),
+]
+
+let wakeCheckScheme: Scheme =
         .scheme(
             name: "SahhaWakeCheck",
             shared: true,
             buildAction: .buildAction(targets: ["SahhaWakeCheck"]),
             runAction: .runAction(configuration: .debug, executable: "SahhaWakeCheck")
-        ),
-    ]
+        )
+
+let project = Project(
+    name: "SahhaDeviceTests",
+    packages: [.local(path: "..")],
+    settings: .settings(base: [
+        "DEVELOPMENT_TEAM": .string(teamId),
+        "CODE_SIGN_STYLE": "Automatic",
+        "SWIFT_VERSION": "5.0",
+    ]),
+    targets: (wakeCheckOnly ? [] : deviceTestTargets) + [wakeCheckTarget],
+    schemes: (wakeCheckOnly ? [] : deviceTestSchemes) + [wakeCheckScheme]
 )

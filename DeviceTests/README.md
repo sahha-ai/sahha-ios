@@ -98,14 +98,14 @@ its own:
 TEST_RUNNER_SAHHA_CLEANUP=1 DeviceTests/run.sh <udid> SeedCleanupDeviceTests
 ```
 
-## What can't be automated
+## What XCTest can't drive
 
 XCTest can't lock the phone, suspend the app, wait for iOS to deliver background updates,
 or install an older SDK release. Those checks are in [MANUAL_CHECKLIST.md](MANUAL_CHECKLIST.md).
 
-The background checks use **Wake Check**, a second app in this project
-(`ai.sahha.sdk.wakecheck`) that integrates the SDK as a customer's app does and logs a
-timeline of launches, HealthKit deliveries and uploads:
+They use **Wake Check**, a second app in this project (`ai.sahha.sdk.wakecheck`) that
+integrates the SDK as a customer's app does and logs a timeline of launches, HealthKit
+deliveries and uploads:
 
 ```bash
 DeviceTests/wake-check.sh install   # build, install, sign in with the .env.local credentials
@@ -115,3 +115,69 @@ DeviceTests/wake-check.sh log       # copy the timeline back and sum up what hap
 It's separate from the test host on purpose: its own keychain, Health permissions and
 profile (`sahha-ios-wake-check`), so the suites and the manual checks don't disturb each
 other.
+
+Every launch records the SDK the build links (`[WakeCheck] build: …`), whether the launch
+left the app signed in (`session: signed in true`) and what `getSensorStatus` returned
+(`sensor status (launch): enabled`).
+
+### Upgrade from an older release
+
+The background checks need a person. The upgrade check doesn't, once Wake Check is on the
+phone with Health access to steps and heart rate allowed:
+
+```bash
+DeviceTests/upgrade-check.sh 1.4.0   # then again for each release customers are still on
+```
+
+A UDID can follow the tag. Without one the script uses the iPhone attached by cable, and
+stops if there are none or several: it wipes an app's storage, so it never guesses.
+
+The script:
+
+1. Builds Wake Check twice from this checkout's `WakeCheck/` sources: against the SDK at
+   the tag, extracted with `git archive` into `DeviceTests/build/upgrade-check/`, and
+   against this checkout. The app is the same on both sides; only the SDK differs.
+2. Installs the old build over the Wake Check on the phone and launches it once, with the
+   credentials and two switches: wipe the app's storage to a fresh install's, and enable
+   steps and heart rate without the button.
+3. Waits until the timeline shows its first sync and its uploads are done.
+4. Installs this checkout's build over it and launches it with an empty environment, so
+   no credentials can reach it.
+5. Copies the timeline to `DeviceTests/results/upgrade-check-<tag>-<time>/` and prints
+   PASS or FAIL:
+
+| Check | It fails when |
+|---|---|
+| Signed in at launch, with no new sign-in | the session didn't survive the upgrade |
+| Sensor status enabled, no error | the stored sensors were lost or can't be read (the 1.3.9 sensor-store poisoning) |
+| No initial sync again | a sensor that had an anchor started over from 30 days back |
+| Every chunk uploaded once | a chunk was queued twice, sent twice, or not sent |
+| No `[Sahha Error]` | the new build logged an SDK error |
+
+A run takes a few minutes, mostly building. The phone has to stay unlocked, and a run
+that stops half way leaves the old build on the phone (the script says so, and how to put
+this checkout's back). Each run signs the Wake Check profile in afresh and sends it the
+phone's last 30 days of steps and heart rate again.
+
+What it doesn't cover:
+
+- **Sensors other than steps and heart rate.** Enabling a type the app hasn't asked for
+  before brings up the Health sheet, which needs a tap. Steps and heart rate are stored
+  under the same names in 1.3.7, 1.4.0 and this checkout, so the sensors that 1.3.9
+  renamed aren't exercised.
+- **A retry queue that isn't empty at the upgrade.** The script waits for the old build to
+  send everything first, so the new build never has to read the old one's queued files.
+- **Background delivery after the upgrade.** That is checklist item 1.
+
+The switches are environment variables of a launch (devicectl passes `DEVICECTL_CHILD_X`
+to the app as `X`), and the timeline records each one's effect:
+
+| Variable | Effect |
+|---|---|
+| `SAHHA_WAKECHECK_WIPE=1` | Before any SDK call: removes the app's user defaults, every keychain item it can see, and everything under `Library/Application Support`, `Library/Caches`, `tmp` and `Documents` except the timeline. Health permission is iOS's to keep, and stays |
+| `SAHHA_WAKECHECK_AUTO_ENABLE=1` | Once signed in: calls `enableSensors` for steps and heart rate. No tap is needed when Health access is already allowed |
+
+`UPGRADE_CHECK_BUILD_ONLY=1 DeviceTests/upgrade-check.sh <tag>` stops after the two builds
+and leaves the phone's app alone. Run it after changing `WakeCheck/`, which has to compile
+against the old tags too (so far 1.3.7 and 1.4.0): it may only use SDK API those releases
+have.

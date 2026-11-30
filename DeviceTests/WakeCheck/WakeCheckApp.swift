@@ -11,6 +11,11 @@ import UIKit
 /// It starts the SDK at every launch, foreground or background, and writes a timestamped
 /// timeline of its own events and the SDK's debug log to `Documents/wake-check.log`.
 /// `DeviceTests/wake-check.sh` installs it, signs it in, and reads the timeline back.
+///
+/// `DeviceTests/upgrade-check.sh` also builds these sources against older SDK releases,
+/// to install this checkout's build over them. So this app uses only API that those
+/// releases have too (back to 1.3.7), and what it needs done with nobody at the phone is
+/// switched on by a launch's environment variables: see `WakeCheckSession`.
 @main
 struct WakeCheckApp: App {
     @UIApplicationDelegateAdaptor(WakeCheckAppDelegate.self) private var appDelegate
@@ -34,6 +39,16 @@ final class WakeCheckAppDelegate: NSObject, UIApplicationDelegate {
         // followed within a second by "opened". `applicationState` can't tell them apart
         // here, because a SwiftUI app reports background until its scene connects.
         log.record("launch (pid \(getpid())\(options.isEmpty ? "" : ", options: \(options)"))")
+        // Builds of different SDK versions are installed over one another for the upgrade
+        // check. This line says which one each launch was.
+        log.record("build: \(WakeCheckSession.buildName)")
+        if WakeCheckSession.wipesStorage || WakeCheckSession.enablesSensors {
+            log.record("launch switches: wipe \(WakeCheckSession.wipesStorage), auto-enable \(WakeCheckSession.enablesSensors)")
+        }
+        // Before the first Sahha call, so the SDK starts as it would after a fresh install.
+        if WakeCheckSession.wipesStorage {
+            WakeCheckWipe.run()
+        }
         observeLifecycle()
 
         Sahha.debugLogging = true
@@ -73,9 +88,28 @@ final class WakeCheckAppDelegate: NSObject, UIApplicationDelegate {
 }
 
 /// The SDK set-up a host app runs at launch, plus a one-off sign-in.
+///
+/// A launch's environment variables carry what a script wants from it (devicectl passes
+/// `DEVICECTL_CHILD_X` to the app as `X`):
+/// - `SAHHA_ENVIRONMENT`, `SAHHA_APP_ID`, `SAHHA_APP_SECRET`: sign in, on an install's launch.
+/// - `SAHHA_WAKECHECK_WIPE=1`: first put the app's storage in a fresh-install state
+///   (`WakeCheckWipe`). The environment's name goes too, so the launch has to give it again.
+/// - `SAHHA_WAKECHECK_AUTO_ENABLE=1`: once signed in, enable the sensors without the
+///   button. No tap is needed when Health access to them is already allowed; otherwise
+///   the Health sheet appears as it does for the button.
 enum WakeCheckSession {
     static let externalId = "sahha-ios-wake-check"
     static let sensors: Set<SahhaSensor> = [.steps, .heart_rate]
+
+    static let wipesStorage = ProcessInfo.processInfo.environment["SAHHA_WAKECHECK_WIPE"] == "1"
+    static let enablesSensors = ProcessInfo.processInfo.environment["SAHHA_WAKECHECK_AUTO_ENABLE"] == "1"
+
+    /// The SDK this build links, as the script that built it named it: "sdk checkout
+    /// 3965a67 on development", or "sdk tag 1.4.0". The SDK's own version number can't
+    /// tell builds apart: it only changes at a release.
+    static var buildName: String {
+        Bundle.main.object(forInfoDictionaryKey: "SahhaWakeCheckBuild") as? String ?? "not recorded"
+    }
 
     private static let environmentKey = "wakecheck.environment"
     /// The environment and app (a hash of its ID) the current session was signed in with.
@@ -104,10 +138,12 @@ enum WakeCheckSession {
         }
         guard let name = UserDefaults.standard.string(forKey: environmentKey) else {
             WakeLog.shared.record("no environment set: install with DeviceTests/wake-check.sh install")
+            recordSession(sdkStarted: false)
             return
         }
         guard let environment = SahhaEnvironment(rawValue: name), environment != .production else {
             WakeLog.shared.record("refusing environment \"\(name)\": use development or sandbox")
+            recordSession(sdkStarted: false)
             return
         }
 
@@ -123,6 +159,8 @@ enum WakeCheckSession {
         // An install's launch. A session signed in with other settings (another
         // environment or app), or with unknown ones, is signed out first, before the SDK
         // starts, so nothing is collected or sent with it. Signing out needs no configure.
+        // (It did in 1.3.7. A build of that SDK doesn't get here from upgrade-check.sh: its
+        // one launch with credentials wipes the session first.)
         let settings = "\(name)|\(fingerprint(of: appId))"
         let signIn = SignIn(appId: appId, appSecret: appSecret, settings: settings)
         guard Sahha.isAuthenticated,
@@ -134,6 +172,7 @@ enum WakeCheckSession {
         Sahha.deauthenticate { error, success in
             guard success, !Sahha.isAuthenticated else {
                 WakeLog.shared.record("sign-out failed, so the SDK isn't started: \(error ?? "no error given")")
+                recordSession(sdkStarted: false)
                 return
             }
             signedOut()
@@ -156,7 +195,10 @@ enum WakeCheckSession {
     private static func configure(_ environment: SahhaEnvironment, name: String, signIn: SignIn?) {
         Sahha.configure(SahhaSettings(environment: environment)) {
             WakeLog.shared.record("configured for \(name), signed in: \(Sahha.isAuthenticated)")
-            guard let signIn, !Sahha.isAuthenticated else { return }
+            guard let signIn, !Sahha.isAuthenticated else {
+                recordSession()
+                return
+            }
             Sahha.authenticate(appId: signIn.appId, appSecret: signIn.appSecret, externalId: externalId) { error, success in
                 if success {
                     UserDefaults.standard.set(signIn.settings, forKey: signedInWithKey)
@@ -164,7 +206,41 @@ enum WakeCheckSession {
                 WakeLog.shared.record(success
                     ? "signed in as \(externalId)"
                     : "sign-in failed: \(error ?? "no error given")")
+                recordSession()
             }
+        }
+    }
+
+    /// The end of every launch's set-up: whether it left the app signed in, and what the
+    /// SDK says of its sensors. `upgrade-check.sh` judges an upgrade by these lines: a
+    /// launch with no credentials that is signed in, with its sensors still enabled, kept
+    /// both from the build before it.
+    private static func recordSession(sdkStarted: Bool = true) {
+        let signedIn = Sahha.isAuthenticated
+        WakeLog.shared.record("session: signed in \(signedIn)")
+        guard sdkStarted else {
+            WakeLog.shared.record("sensor status (launch): not read, the SDK isn't started")
+            return
+        }
+        guard enablesSensors else {
+            recordSensorStatus("launch")
+            return
+        }
+        guard signedIn else {
+            WakeLog.shared.record("auto-enable: skipped, not signed in")
+            recordSensorStatus("launch")
+            return
+        }
+        WakeLog.shared.record("auto-enable: enabling steps and heart rate")
+        Sahha.enableSensors(sensors) { error, status in
+            WakeLog.shared.record("auto-enable: enable sensors: \(status)\(error.map { ", error: \($0)" } ?? "")")
+            recordSensorStatus("after auto-enable")
+        }
+    }
+
+    private static func recordSensorStatus(_ when: String) {
+        Sahha.getSensorStatus(sensors) { error, status in
+            WakeLog.shared.record("sensor status (\(when)): \(status)\(error.map { ", error: \($0)" } ?? "")")
         }
     }
 

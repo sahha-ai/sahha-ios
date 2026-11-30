@@ -3,15 +3,16 @@
 For what XCTest can't drive: the lock screen, suspension, background delivery and
 upgrades.
 
-Checks 1 and 2 use **Wake Check** (`DeviceTests/WakeCheck`), a minimal host app built from
+Checks 1, 2 and 3 use **Wake Check** (`DeviceTests/WakeCheck`), a minimal host app built from
 this checkout's SDK. It starts the SDK at every launch the way a customer's app does, and
 keeps a timeline of its launches, the SDK's debug log (HealthKit deliveries, uploads,
 errors) and when it was opened, with the credentials redacted. `DeviceTests/wake-check.sh`
 installs it and reads the timeline back. It signs in to its own profile,
 `sahha-ios-wake-check`, in the environment set in `DeviceTests/.env.local`.
 
-The other checks need a host app that integrates the SDK build under test (the Flutter
-demo app, or any test app), signed in to a **sandbox** profile. There the SDK's console
+The other checks, and the parts of check 3 its script doesn't cover, need a host app that
+integrates the SDK build under test (the Flutter demo app, or any test app), signed in to
+a **sandbox** profile. There the SDK's console
 logging (`Sahha.debugLogging`) is internal and off, so judge by what reaches the profile
 (its data logs in the dashboard or the API), by `Sahha.isAuthenticated`, and by the SDK
 error log in the log store.
@@ -56,12 +57,31 @@ makes then.
 ## 3. Upgrade from an older release
 
 Run once from each release customers are still on (at least 1.3.7 and 1.4.0).
+`DeviceTests/upgrade-check.sh` runs it for steps and heart rate with nobody at the phone:
+it installs Wake Check built on the old release, signs it in, enables both sensors and
+waits for the first sync, then installs this checkout's build over it and reads the
+timeline back. [README.md](README.md#upgrade-from-an-older-release) describes each step.
 
-1. Install a host app built with the old release, authenticate, enable sensors and sync.
-2. Install the same app built with the SDK under test over it, without deleting it.
-3. **Pass:** still authenticated, `getSensors()` returns the enabled sensors (see the 1.3.9
-   sensor-store poisoning), no full re-sync of 30 days for sensors that already had anchors,
-   and new data uploads.
+1. Once per phone: `DeviceTests/wake-check.sh install`, tap **Enable steps and heart rate**
+   and allow both. Health access lasts while the app stays installed.
+2. Unlock the phone and run `DeviceTests/upgrade-check.sh 1.4.0`, then the same with `1.3.7`.
+   Leave the phone unlocked until each one finishes.
+3. **Pass:** the script prints PASS. After the upgrade the app was signed in without signing
+   in again, the sensor status was enabled with no error (see the 1.3.9 sensor-store
+   poisoning), no sensor that had an anchor started a 30-day sync again, every chunk was
+   uploaded once, and the SDK logged no error. The timeline is saved under
+   `DeviceTests/results/upgrade-check-<tag>-<time>/`.
+
+Still by hand, with a host app built on the old release and then on the SDK under test,
+when a change could affect them:
+
+- **Other sensors.** The script enables only steps and heart rate, because a type the app
+  hasn't asked for before needs a tap on the Health sheet. Enable every sensor the host app
+  uses on the old release, upgrade, and check `getSensorStatus` and that each one keeps
+  uploading without a 30-day re-sync.
+- **A retry queue that isn't empty.** The script lets the old build finish uploading first.
+  Put the phone in airplane mode on the old release, add data in Health so uploads queue,
+  upgrade, turn the network back on, and check the queued data reaches the profile once.
 
 ## 4. Token refresh after a long idle
 
