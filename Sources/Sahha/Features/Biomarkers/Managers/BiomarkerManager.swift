@@ -23,25 +23,13 @@ final class BiomarkerManager: BiomarkerManagerProtocol {
             throw SahhaError(message: "Start date time must be less than or equal to end date time.")
         }
         
-        let response = try await biomarkerService.fetchBiomarkers(
+        // The API's own JSON, unchanged: the app gets every field the API sends, as the
+        // Android SDK's getBiomarkers returns it.
+        return try await biomarkerService.fetchBiomarkers(
             categories: categories,
             types: types,
             startDateTime: startDateTime.isoDateTimeWithoutTimeZone,
             endDateTime: endDateTime.isoDateTimeWithoutTimeZone
         )
-        
-        do {
-            return try response.toJSONString()
-        } catch {
-            let message: String
-            if let encodingError = error as? EncodingError,
-                case let .invalidValue(_, context) = encodingError
-            {
-                message = context.debugDescription
-            } else {
-                message = error.localizedDescription
-            }
-            throw SahhaError(message: message, error: error)
-        }
     }
 }

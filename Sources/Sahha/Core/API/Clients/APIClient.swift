@@ -47,6 +47,33 @@ final class APIClient: APIClientProtocol {
         }
     }
 
+    func sendJSONArray(_ request: APIRequest) async throws -> String {
+        let (data, response) = try await executePipeline(request: request)
+
+        if response.statusCode == 204 || data.isEmpty {
+            throw APIErrorResponse(
+                title: "No Content",
+                statusCode: 204,
+                location: "APIClient.sendJSONArray",
+                errors: [.init(origin: "Decoding", errors: ["The response has no body."])]
+            )
+        }
+
+        // The parsed value is only a check: the app gets the API's own text, so nothing the
+        // API sends is lost or rewritten on the way.
+        guard (try? JSONSerialization.jsonObject(with: data)) is [Any],
+              let text = String(data: data, encoding: .utf8)
+        else {
+            throw APIErrorResponse(
+                title: "Decoding Error",
+                statusCode: response.statusCode,
+                location: "APIClient.sendJSONArray",
+                errors: [.init(origin: "Decoding", errors: ["The response is not a JSON array."])]
+            )
+        }
+        return text
+    }
+
     private func executePipeline(request: APIRequest) async throws -> APIResponse {
         let interceptors = await interceptorStore?.getInterceptors() ?? []
         let next = buildNext(from: interceptors)
