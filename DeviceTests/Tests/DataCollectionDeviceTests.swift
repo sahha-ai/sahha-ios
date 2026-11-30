@@ -61,13 +61,12 @@ struct DataCollectionDeviceTests {
                 #expect(logs.allSatisfy { $0.endDate >= cutoff }, "\(sensor.rawValue): a sample older than 30 days was collected")
             }
 
-            let sessions = firstLogs.filter { $0.dataType == "sleep_session" }
+            // Sleep goes up as one stage log per sample and no `sleep_session`: the backend
+            // groups stages into sessions (see HKSleepAnalysisToDataLogNormaliser).
             let stages = firstLogs.filter { $0.dataType.hasPrefix("sleep_stage_") }
-            #expect(sessions.count == 1, "Expected one sleep_session for the seeded night, got \(sessions.count)")
             #expect(stages.count == seeded.sleepStages, "Expected \(seeded.sleepStages) sleep stage logs, got \(stages.count)")
-            if let session = sessions.first {
-                #expect(stages.allSatisfy { $0.parentId == session.id }, "A sleep stage does not point at its session")
-            }
+            #expect(!firstLogs.contains { $0.dataType == "sleep_session" }, "The SDK queued a sleep_session log; sessions are derived by the backend")
+            #expect(stages.allSatisfy { $0.parentId == nil }, "A sleep stage points at a session the SDK does not send")
             #expect(Set(firstLogs.map(\.id)).count == firstLogs.count, "The first sync queued the same data log twice")
 
             // A second sync with nothing new queues nothing. It may still fetch the
