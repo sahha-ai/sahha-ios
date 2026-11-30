@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Runs the Sahha SDK device regression suite on a connected iPhone.
 #
-#   DeviceTests/run.sh                      # first connected iPhone, every suite
-#   DeviceTests/run.sh <udid>               # a specific device
+#   DeviceTests/run.sh                      # the iPhone attached by cable, every suite
+#   DeviceTests/run.sh <udid>               # a specific device (needed when two are attached)
 #   DeviceTests/run.sh <udid> KeychainSessionDeviceTests   # one suite
 #
 # Optional settings, read from your shell (xcodebuild forwards TEST_RUNNER_* to the tests):
@@ -31,18 +31,9 @@ udid="${1:-}"
 suite="${2:-}"
 
 if [[ -z "$udid" ]]; then
-  json="$(mktemp)"
-  xcrun devicectl list devices --json-output "$json" >/dev/null
-  udid="$(python3 -c '
-import json, sys
-devices = json.load(open(sys.argv[1]))["result"]["devices"]
-for d in devices:
-    hw, conn = d.get("hardwareProperties", {}), d.get("connectionProperties", {})
-    if hw.get("reality") == "physical" and hw.get("platform") == "iOS" and conn.get("tunnelState") == "connected":
-        print(hw["udid"]); break
-' "$json")"
-  rm -f "$json"
-  [[ -n "$udid" ]] || { echo "No connected iPhone found. Plug one in, unlock it and trust this Mac." >&2; exit 1; }
+  # pick-phone.py says why when it can't choose.
+  udid="$(python3 "$here/pick-phone.py")" \
+    || { echo "Or name the phone: DeviceTests/run.sh <udid>" >&2; exit 1; }
 fi
 echo "Device: $udid"
 
