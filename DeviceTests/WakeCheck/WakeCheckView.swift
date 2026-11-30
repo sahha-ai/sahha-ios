@@ -16,6 +16,7 @@ struct WakeCheckView: View {
                     row("Profile", WakeCheckSession.externalId)
                     row("Signed in", signedIn ? "yes" : "no")
                     row("Steps and heart rate", sensorStatus)
+                    row("Build", WakeCheckSession.buildName)
                 }
                 Section {
                     Button("Enable steps and heart rate", action: enableSensors)

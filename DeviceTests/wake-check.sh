@@ -8,6 +8,8 @@
 #   DeviceTests/wake-check.sh log [udid]       copy its timeline back to DeviceTests/results/
 #                                              and show what happened since it last left
 #                                              the foreground
+#   DeviceTests/wake-check.sh build [udid]     build Wake Check for the phone and leave the
+#                                              phone alone (upgrade-check.sh uses this)
 #
 # Settings come from DeviceTests/.env.local, as for run.sh: TEST_RUNNER_SAHHA_ENVIRONMENT
 # (sandbox by default; production is refused), TEST_RUNNER_SAHHA_APP_ID and
@@ -18,11 +20,11 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 bundle_id="ai.sahha.sdk.wakecheck"
 
-usage() { sed -n '5,10p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '5,12p' "$0" | sed 's/^# \{0,1\}//'; }
 
 command="${1:-}"
 udid="${2:-}"
-[[ "$command" == "install" || "$command" == "log" ]] || { usage >&2; exit 2; }
+[[ "$command" == "install" || "$command" == "log" || "$command" == "build" ]] || { usage >&2; exit 2; }
 
 if [[ -f "$here/.env.local" ]]; then
   set -a
@@ -52,6 +54,15 @@ if [[ "$command" == "install" ]]; then
   [[ "$environment" != "production" ]] || { echo "Refusing to run against production." >&2; exit 1; }
   : "${TEST_RUNNER_SAHHA_APP_ID:?Set TEST_RUNNER_SAHHA_APP_ID in DeviceTests/.env.local}"
   : "${TEST_RUNNER_SAHHA_APP_SECRET:?Set TEST_RUNNER_SAHHA_APP_SECRET in DeviceTests/.env.local}"
+fi
+
+if [[ "$command" != "log" ]]; then
+  # The app records this at every launch, so its timeline says which SDK each launch ran.
+  repo="$(cd "$here/.." && pwd)"
+  commit="$(git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo "unknown commit")"
+  branch="$(git -C "$repo" symbolic-ref --short -q HEAD 2>/dev/null || echo "no branch")"
+  changes="$(git -C "$repo" status --porcelain -- Sources Package.swift DeviceTests/WakeCheck DeviceTests/Project.swift 2>/dev/null || true)"
+  export TUIST_WAKE_CHECK_BUILD="sdk checkout $commit on $branch${changes:+, with local changes}"
 
   tuist generate --no-open --path "$here" >/dev/null
   echo "Building Wake Check…"
@@ -63,8 +74,12 @@ if [[ "$command" == "install" ]]; then
     -derivedDataPath "$here/build" \
     -allowProvisioningUpdates \
     -quiet
-  xcrun devicectl device install app --device "$udid" \
-    "$here/build/Build/Products/Debug-iphoneos/SahhaWakeCheck.app" >/dev/null
+  app="$here/build/Build/Products/Debug-iphoneos/SahhaWakeCheck.app"
+  if [[ "$command" == "build" ]]; then
+    echo "Built $app"
+    exit 0
+  fi
+  xcrun devicectl device install app --device "$udid" "$app" >/dev/null
 
   # devicectl passes DEVICECTL_CHILD_* variables to the app without the prefix.
   DEVICECTL_CHILD_SAHHA_ENVIRONMENT="$environment" \
@@ -115,7 +130,8 @@ QUERY = re.compile(r"Background observer query completed for (\w+): (\w+), sampl
 # as high, and app lifecycle device logs (one at every launch) as normal. Only the first
 # two count as health data. Device lock and unlock logs would blur that, but Wake Check
 # doesn't enable the device_lock sensor, so it sends none.
-UPLOADED = re.compile(r"Successfully uploaded chunk with (\d+) items \(priority: (\w+)\)")
+# ("logs" in 1.3.7, which upgrade-check.sh can leave on the phone if it stops half way.)
+UPLOADED = re.compile(r"Successfully uploaded chunk with (\d+) (?:items|logs) \(priority: (\w+)\)")
 HEALTH_PRIORITIES = {"critical", "high"}
 # "Stored batch … while offline" isn't counted: at launch the network monitor hasn't
 # reported yet, and the batch goes up a second later. It's still listed above.
