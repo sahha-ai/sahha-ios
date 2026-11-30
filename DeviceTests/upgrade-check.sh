@@ -25,14 +25,16 @@
 # UPGRADE_CHECK_TIMEOUT: seconds to wait for each build to finish its work (default 300).
 # UPGRADE_CHECK_BUILD_ONLY=1: stop once both apps are built, leaving the phone alone. Use
 # it after changing DeviceTests/WakeCheck, which has to compile against the old tags too.
+# It needs a phone to build for, but no credentials.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/.." && pwd)"
 bundle_id="ai.sahha.sdk.wakecheck"
 timeout="${UPGRADE_CHECK_TIMEOUT:-300}"
+build_only="${UPGRADE_CHECK_BUILD_ONLY:-}"
 
-usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; }
 
 tag="${1:-}"
 udid="${2:-}"
@@ -49,9 +51,11 @@ if [[ -f "$here/.env.local" ]]; then
   set +a
 fi
 environment="${TEST_RUNNER_SAHHA_ENVIRONMENT:-sandbox}"
-[[ "$environment" != "production" ]] || { echo "Refusing to run against production." >&2; exit 1; }
-: "${TEST_RUNNER_SAHHA_APP_ID:?Set TEST_RUNNER_SAHHA_APP_ID in DeviceTests/.env.local}"
-: "${TEST_RUNNER_SAHHA_APP_SECRET:?Set TEST_RUNNER_SAHHA_APP_SECRET in DeviceTests/.env.local}"
+if [[ "$build_only" != "1" ]]; then
+  [[ "$environment" != "production" ]] || { echo "Refusing to run against production." >&2; exit 1; }
+  : "${TEST_RUNNER_SAHHA_APP_ID:?Set TEST_RUNNER_SAHHA_APP_ID in DeviceTests/.env.local}"
+  : "${TEST_RUNNER_SAHHA_APP_SECRET:?Set TEST_RUNNER_SAHHA_APP_SECRET in DeviceTests/.env.local}"
+fi
 
 # The run wipes an app's storage, so it never guesses which phone: a UDID, or the one
 # iPhone attached by cable. A phone that is only paired, or on the network, isn't chosen.
@@ -95,7 +99,7 @@ require_unlocked() {
   fi
   rm -f "$json"
 }
-require_unlocked
+[[ "$build_only" == "1" ]] || require_unlocked
 
 # --- Build both apps before touching the phone ---------------------------------------
 
@@ -111,7 +115,8 @@ rm -rf "$sdk/DeviceTests"
 mkdir "$sdk/DeviceTests"
 cp -R "$here/WakeCheck" "$sdk/DeviceTests/WakeCheck"
 cp "$here/Project.swift" "$sdk/DeviceTests/Project.swift"
-# Tuist finds a project's root by its .git folder, which an archive doesn't have.
+# Makes the extracted tag a Tuist root of its own. Without this Tuist takes the checkout
+# around the folder as the root, and with no checkout around it, it finds none.
 printf 'import ProjectDescription\n\nlet tuist = Tuist()\n' > "$sdk/Tuist.swift"
 
 TUIST_WAKE_CHECK_ONLY=1 TUIST_WAKE_CHECK_BUILD="sdk tag $tag" \
@@ -123,7 +128,12 @@ xcodebuild build \
   -destination "id=$udid" \
   -derivedDataPath "$work/derived" \
   -allowProvisioningUpdates \
-  -quiet
+  -quiet >"$work/build.log" 2>&1 || {
+    # Kept out of the way otherwise: it is mostly the old release's compiler warnings.
+    tail -n 40 "$work/build.log" >&2
+    echo "Wake Check didn't build against tag $tag. Full log: $work/build.log" >&2
+    exit 1
+  }
 old_app="$work/derived/Build/Products/Debug-iphoneos/SahhaWakeCheck.app"
 
 echo "Building Wake Check against this checkout…"
@@ -137,7 +147,7 @@ new_name="$(build_name "$new_app")"
 [[ "$old_name" == "sdk tag $tag" && "$new_name" != "$old_name" ]] \
   || { echo "The builds are named \"$old_name\" and \"$new_name\", which can't be told apart in the timeline." >&2; exit 1; }
 
-if [[ "${UPGRADE_CHECK_BUILD_ONLY:-}" == "1" ]]; then
+if [[ "$build_only" == "1" ]]; then
   echo "Built \"$old_name\": $old_app"
   echo "Built \"$new_name\": $new_app"
   exit 0

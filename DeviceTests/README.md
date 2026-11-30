@@ -155,8 +155,9 @@ phone's last 30 days of steps and heart rate again.
 What it doesn't cover:
 
 - **Sensors other than steps and heart rate.** Enabling a type the app hasn't asked for
-  before brings up the Health sheet, which needs a tap. Steps and heart rate have the same
-  stored names in every release, so the sensors renamed after 1.3.7 aren't exercised.
+  before brings up the Health sheet, which needs a tap. Steps and heart rate are stored
+  under the same names in 1.3.7, 1.4.0 and this checkout, so the sensors that 1.3.9
+  renamed aren't exercised.
 - **A retry queue that isn't empty at the upgrade.** The script waits for the old build to
   send everything first, so the new build never has to read the old one's queued files.
 - **Background delivery after the upgrade.** That is checklist item 1.
@@ -169,6 +170,7 @@ to the app as `X`), and the timeline records each one's effect:
 | `SAHHA_WAKECHECK_WIPE=1` | Before any SDK call: removes the app's user defaults, every keychain item it can see, and everything under `Library/Application Support`, `Library/Caches`, `tmp` and `Documents` except the timeline. Health permission is iOS's to keep, and stays |
 | `SAHHA_WAKECHECK_AUTO_ENABLE=1` | Once signed in: calls `enableSensors` for steps and heart rate. No tap is needed when Health access is already allowed |
 
-`UPGRADE_CHECK_BUILD_ONLY=1 DeviceTests/upgrade-check.sh <tag>` stops after the two builds.
-Run it after changing `WakeCheck/`, which has to compile against the old tags too (so far
-1.3.7 and 1.4.0): it may only use SDK API those releases have.
+`UPGRADE_CHECK_BUILD_ONLY=1 DeviceTests/upgrade-check.sh <tag>` stops after the two builds
+and leaves the phone's app alone. Run it after changing `WakeCheck/`, which has to compile
+against the old tags too (so far 1.3.7 and 1.4.0): it may only use SDK API those releases
+have.

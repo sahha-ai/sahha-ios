@@ -249,6 +249,8 @@ def verdict(old, new, old_name, new_name):
                      "carried over")
     elif new.configured_signed_in and new.signed_in:
         judge(True, "signed in at launch, with no new sign-in")
+    elif new.signed_in is None:
+        judge(False, "signed in at launch: the build never reported its session")
     else:
         judge(False, "signed in at launch: the session did not carry over (signed in: false)")
 
