@@ -27,8 +27,10 @@ enum HealthKitDI {
 
     // MARK: - Permissions
     private static func registerPermissions(container: DIContainer) async {
-        await container.register(HealthKitPermissionsServiceProtocol.self) { _ in
-            HealthKitPermissionsService()
+        await container.register(HealthKitPermissionsServiceProtocol.self) { container in
+            HealthKitPermissionsService(
+                logger: try? await container.resolve(ErrorLoggerProtocol.self)
+            )
         }
     }
 

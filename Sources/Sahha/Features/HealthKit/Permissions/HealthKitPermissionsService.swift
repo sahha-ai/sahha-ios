@@ -15,15 +15,18 @@ final class HealthKitPermissionsService: HealthKitPermissionsServiceProtocol {
     private let requestSerializer = AsyncSemaphore(value: 1)
     /// Holds each request until the screen can take its sheet. See `PermissionSheetSettling`.
     private let sheetSettler: PermissionSheetSettling
+    private let logger: ErrorLoggerProtocol?
 
     init(
         healthStore: HKHealthStore = .init(),
         requestTimeout: TimeInterval = HealthKitPermissionsService.defaultRequestTimeout,
-        sheetSettler: PermissionSheetSettling = PermissionSheetSettler()
+        sheetSettler: PermissionSheetSettling = PermissionSheetSettler(),
+        logger: ErrorLoggerProtocol? = nil
     ) {
         self.healthStore = healthStore
         self.requestTimeout = requestTimeout
         self.sheetSettler = sheetSettler
+        self.logger = logger
     }
 
     func requestPermissions(for sensors: Set<SahhaSensor>) async throws {
@@ -46,11 +49,14 @@ final class HealthKitPermissionsService: HealthKitPermissionsServiceProtocol {
         let outcome: Result<Void, Error>
         do {
             let healthStore = self.healthStore
+            let logger = self.logger
             try await withAbandoningTimeout(
                 seconds: requestTimeout,
                 operationName: "HealthKit authorization request"
             ) {
-                try await healthStore.requestAuthorization(toShare: [], read: permissions)
+                try await awaitHealthKitSuccess(of: "requestAuthorization", logger: logger) { completion in
+                    healthStore.requestAuthorization(toShare: [], read: permissions, completion: completion)
+                }
             }
             outcome = .success(())
         } catch {
@@ -77,7 +83,9 @@ final class HealthKitPermissionsService: HealthKitPermissionsServiceProtocol {
         // No HealthKit-backed types means no authorization request is needed.
         guard !permissions.isEmpty else { return .unnecessary }
 
-        return try await healthStore.statusForAuthorizationRequest(toShare: [], read: permissions)
+        return try await awaitHealthKitValue(of: "getRequestStatusForAuthorization", logger: logger) { completion in
+            healthStore.getRequestStatusForAuthorization(toShare: [], read: permissions, completion: completion)
+        }
     }
     
     func hasPermissions(for sensor: SahhaSensor) async throws -> Bool {
@@ -85,7 +93,12 @@ final class HealthKitPermissionsService: HealthKitPermissionsServiceProtocol {
         
         if permissions.isEmpty { return false }
         
-        let status = try await healthStore.statusForAuthorizationRequest(toShare: [], read: permissions)
+        let status: HKAuthorizationRequestStatus = try await awaitHealthKitValue(
+            of: "getRequestStatusForAuthorization(\(sensor.rawValue))",
+            logger: logger
+        ) { completion in
+            healthStore.getRequestStatusForAuthorization(toShare: [], read: permissions, completion: completion)
+        }
         
         return status == .unnecessary
     }

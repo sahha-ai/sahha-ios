@@ -144,7 +144,9 @@ final class HealthKitObserverService: HealthKitObserverServiceProtocol {
         for sensor in sensors {
             guard let sampleType = sensor.hkSampleType else { continue }
             do {
-                try await healthStore.enableBackgroundDelivery(for: sampleType, frequency: .immediate)
+                try await awaitHealthKitSuccess(of: "enableBackgroundDelivery(\(sensor.rawValue))", logger: logger) { completion in
+                    healthStore.enableBackgroundDelivery(for: sampleType, frequency: .immediate, withCompletion: completion)
+                }
                 await observerStore.recordDeliveryEnabled(for: sensor)
             } catch {
                 failed[sensor] = error
@@ -169,7 +171,9 @@ final class HealthKitObserverService: HealthKitObserverServiceProtocol {
             guard let sampleType = sensor.hkSampleType else { continue }
             await observerStore.removeDeliveryRecord(for: sensor)
             do {
-                try await healthStore.disableBackgroundDelivery(for: sampleType)
+                try await awaitHealthKitSuccess(of: "disableBackgroundDelivery(\(sensor.rawValue))", logger: logger) { completion in
+                    healthStore.disableBackgroundDelivery(for: sampleType, withCompletion: completion)
+                }
             } catch {
                 failed[sensor] = error
             }
@@ -197,7 +201,9 @@ final class HealthKitObserverService: HealthKitObserverServiceProtocol {
     private func disableAllBackgroundDeliveries() async {
         await observerStore.removeAllDeliveryRecords()
         do {
-            try await healthStore.disableAllBackgroundDelivery()
+            try await awaitHealthKitSuccess(of: "disableAllBackgroundDelivery", logger: logger) { completion in
+                healthStore.disableAllBackgroundDelivery(completion: completion)
+            }
         } catch {
         }
     }
