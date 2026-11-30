@@ -125,6 +125,9 @@ phone with Health access to steps and heart rate allowed:
 DeviceTests/upgrade-check.sh 1.4.0   # then again for each release customers are still on
 ```
 
+A UDID can follow the tag. Without one the script uses the iPhone attached by cable, and
+stops if there are none or several: it wipes an app's storage, so it never guesses.
+
 The script:
 
 1. Builds Wake Check twice from this checkout's `WakeCheck/` sources: against the SDK at
