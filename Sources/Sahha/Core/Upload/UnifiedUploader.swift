@@ -28,6 +28,10 @@ actor UnifiedUploader<Item: Sendable, Request: UploadableRequest>: Disposable {
     /// just-purged dead-letter queue — that would resurrect upload state behind the
     /// fresh container's back.
     private var disposed = false
+    /// Test seam: awaited by a loop that has found the queue empty, before it
+    /// stops. A test holds the loop here to land work in the gap before the loop
+    /// clears `uploadTask`. Always nil outside tests.
+    private var queueRanDryHook: (@Sendable () async -> Void)? = nil
 
     init(
         uploadService: @escaping @Sendable ([Request]) async throws -> Void,
@@ -123,6 +127,11 @@ actor UnifiedUploader<Item: Sendable, Request: UploadableRequest>: Disposable {
     /// Tests use it to check that no chunk is queued twice.
     var queuedChunkCount: Int {
         get async { await chunkQueue.count }
+    }
+
+    /// Test seam: see `queueRanDryHook`.
+    func setQueueRanDryHookForTesting(_ hook: (@Sendable () async -> Void)?) {
+        queueRanDryHook = hook
     }
 
     func dispose() async {
@@ -231,6 +240,7 @@ actor UnifiedUploader<Item: Sendable, Request: UploadableRequest>: Disposable {
     private func runUploadLoop() async {
         while !Task.isCancelled {
             guard let chunk = await chunkQueue.dequeue() else {
+                if let queueRanDryHook { await queueRanDryHook() }
                 break
             }
 
@@ -256,7 +266,25 @@ actor UnifiedUploader<Item: Sendable, Request: UploadableRequest>: Disposable {
         if startLoopWhenStopped {
             startLoopWhenStopped = false
             startUploadLoopIfNeeded()
+            return
         }
+
+        // Work can also arrive as a loop that found the queue empty stops: after
+        // the dequeue above came back empty, before uploadTask was cleared. Its
+        // enqueue found this loop still set and left the chunk to it, and nothing
+        // else would start a loop for that chunk until the next enqueue or retry,
+        // which on a background wake may be the next wake. With uploadTask clear,
+        // later work starts a loop of its own, so one look at the queue now
+        // catches whatever arrived in the gap.
+        //
+        // A loop that expiry stopped doesn't restart for work it already had:
+        // the app's background time is up, and a loop started now would carry on
+        // without a background task. That work waits for the next wake (see
+        // startUploadLoopIfNeeded), unless it arrived after the expiry, the case
+        // above.
+        let hasQueuedWork = await chunkQueue.count > 0
+        guard hasQueuedWork, !Task.isCancelled else { return }
+        startUploadLoopIfNeeded()
     }
 
     private func uploadChunk(_ queuedChunk: QueuedChunk<Request>) async {
