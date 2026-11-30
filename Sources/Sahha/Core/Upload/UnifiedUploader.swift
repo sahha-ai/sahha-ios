@@ -16,6 +16,8 @@ actor UnifiedUploader<Item: Sendable, Request: UploadableRequest>: Disposable {
     private let backgroundTasks: BackgroundTaskProviding
     private let uploadSemaphore: AsyncSemaphore
     private let maxRetries: Int
+    private let connectivityTimeout: TimeInterval
+    private let retryDelay: @Sendable (Int) -> TimeInterval
     private let logLabel: String
     private let chunkQueue = PriorityChunkQueue<Request>()
     private var uploadTask: Task<Void, Never>? = nil
@@ -56,6 +58,8 @@ actor UnifiedUploader<Item: Sendable, Request: UploadableRequest>: Disposable {
         self.logLabel = logLabel
         self.uploadSemaphore = AsyncSemaphore(value: max(config.maxConcurrentUploads, 1))
         self.maxRetries = max(config.maxRetries, 1)
+        self.connectivityTimeout = config.connectivityTimeout
+        self.retryDelay = config.retryDelay
 
         Task { [weak circuitBreaker, weak networkMonitor] in
             guard let circuitBreaker, let networkMonitor else { return }
@@ -181,8 +185,8 @@ actor UnifiedUploader<Item: Sendable, Request: UploadableRequest>: Disposable {
             //
             // The lease's `onEnd` also stops the loop at expiry. Stopping loses
             // nothing. The batch in flight goes back on the queue (see
-            // runUploadLoop), the batches behind it stay there, and each keeps the
-            // file written when it was enqueued, which is removed only once it has
+            // runUploadLoop), the batches behind it stay there, and each keeps its
+            // file in the dead-letter queue, which is removed only once it has
             // been sent. The next loop, started by the next enqueue or by
             // retryPendingUploads() on the next resume, foreground or unlock, sends
             // them under a background task of its own, and after a relaunch they
@@ -245,16 +249,18 @@ actor UnifiedUploader<Item: Sendable, Request: UploadableRequest>: Disposable {
             }
 
             await uploadSemaphore.wait()
-            await uploadChunk(chunk)
+            let persistedId = await uploadChunk(chunk)
             await uploadSemaphore.signal()
 
             // Cancelled but not disposed: the background task ran out (see
             // startUploadLoopIfNeeded), possibly in the middle of this batch. Put
             // it back so the next loop resends it. Its file is still on disk unless
             // it was sent after all, and then the next loop finds its IDs in the
-            // sent store and drops it.
+            // sent store and drops it. The file may not be the one the batch was
+            // dequeued with (see uploadChunk), so it goes back under the ID of the
+            // file that holds it now.
             if Task.isCancelled, !disposed {
-                await chunkQueue.requeue(chunk)
+                await chunkQueue.requeue(chunk, persistedId: persistedId)
             } else {
                 await chunkQueue.finish(chunk)
             }
@@ -287,12 +293,18 @@ actor UnifiedUploader<Item: Sendable, Request: UploadableRequest>: Disposable {
         startUploadLoopIfNeeded()
     }
 
-    private func uploadChunk(_ queuedChunk: QueuedChunk<Request>) async {
+    /// Uploads a chunk, retrying an upload that fails. Returns the ID of the file
+    /// that holds the chunk in the dead-letter queue afterwards, or nil if there
+    /// is none.
+    ///
+    /// A chunk has one file there, written when it is enqueued and removed once it
+    /// is sent. An upload that fails for good writes the chunk back with what is
+    /// left to send and how its attempts went, and that is a new file in place of
+    /// the old one (see `persistFailure`). So the ID can change, and a chunk that
+    /// goes back on the queue has to go back under the new one.
+    private func uploadChunk(_ queuedChunk: QueuedChunk<Request>) async -> String? {
         let originalChunk = queuedChunk.chunk
-        var persistedIds = Set<String>()
-        if let id = queuedChunk.persistedId {
-            persistedIds.insert(id)
-        }
+        var persistedId = queuedChunk.persistedId
         var attempt = 0
         var wasOffline = false
 
@@ -300,10 +312,10 @@ actor UnifiedUploader<Item: Sendable, Request: UploadableRequest>: Disposable {
 
         guard !unsentRequests.isEmpty else {
             Sahha.log("[\(logLabel)] All \(originalChunk.requests.count) items in chunk already sent, skipping")
-            for id in persistedIds {
-                await persistentQueue.removeBatch(withId: id)
+            if let persistedId {
+                await persistentQueue.removeBatch(withId: persistedId)
             }
-            return
+            return nil
         }
 
         let chunk = UploadChunk<Request>(
@@ -326,22 +338,26 @@ actor UnifiedUploader<Item: Sendable, Request: UploadableRequest>: Disposable {
                 // Teardown can interleave at the await above. A disposed uploader's
                 // queue has just been purged; persisting or uploading anything more
                 // would write state back behind the fresh container.
-                guard !disposed else { return }
+                guard !disposed else { return persistedId }
 
                 if isOffline {
                     if !wasOffline {
-                        Sahha.log("[\(logLabel)] Device offline, persisting chunk with \(chunk.requests.count) items")
-                        if let id = await persistentQueue.persistBatch(
-                            chunk,
-                            attemptCount: attempt,
-                            lastError: nil
-                        ) {
-                            persistedIds.insert(id)
+                        Sahha.log("[\(logLabel)] Device offline, holding chunk with \(chunk.requests.count) items until connectivity returns")
+                        // The chunk needs no copy for the wait: the file written
+                        // when it was enqueued is still there if the process ends
+                        // meanwhile. Only a chunk whose write at enqueue failed
+                        // has no file, and this is a second chance to give it one.
+                        if persistedId == nil {
+                            persistedId = await persistentQueue.persistBatch(
+                                chunk,
+                                attemptCount: attempt,
+                                lastError: nil
+                            )
                         }
                         wasOffline = true
                     }
 
-                    try await networkMonitor.waitForConnectivity(timeout: 60)
+                    try await networkMonitor.waitForConnectivity(timeout: connectivityTimeout)
 
                     Sahha.log("[\(logLabel)] Network restored, resuming upload for chunk")
                     wasOffline = false
@@ -360,10 +376,10 @@ actor UnifiedUploader<Item: Sendable, Request: UploadableRequest>: Disposable {
                 await sentStore.markSent(sentIds)
 
                 Sahha.log("[\(logLabel)] Successfully uploaded chunk with \(chunk.requests.count) items (priority: \(chunk.priority))")
-                for id in persistedIds {
-                    await persistentQueue.removeBatch(withId: id)
+                if let persistedId {
+                    await persistentQueue.removeBatch(withId: persistedId)
                 }
-                return
+                return nil
             } catch is CancellationError {
                 // Cancellation is teardown (dispose cancels the upload loop) or the
                 // end of the loop's background time, not an upload failure: no retry
@@ -371,31 +387,30 @@ actor UnifiedUploader<Item: Sendable, Request: UploadableRequest>: Disposable {
                 // written back to the queue. After dispose the queue was just purged;
                 // after expiry the batch is still persisted and runUploadLoop
                 // requeues it.
-                return
+                return persistedId
             } catch {
                 // A request cut off by that cancellation doesn't throw
                 // CancellationError: URLSession throws URLError(.cancelled), which
                 // APIClient wraps in an APIErrorResponse. Whatever a cancelled loop's
                 // upload throws is the cancellation, not a failure.
-                guard !disposed, !Task.isCancelled else { return }
+                guard !disposed, !Task.isCancelled else { return persistedId }
                 attempt += 1
                 await circuitBreaker.recordFailure()
                 logger.postError(error)
 
                 if !(await networkMonitor.shouldAttemptUpload()) {
                     Sahha.log("[\(logLabel)] Upload failed due to offline state, persisting chunk")
-                    _ = await persistentQueue.persistBatch(
-                        chunk,
+                    persistedId = await persistFailure(
+                        of: chunk,
                         attemptCount: attempt,
-                        lastError: nil
+                        lastError: nil,
+                        replacing: persistedId
                     )
                     Sahha.scheduleBackgroundRefreshIfNeeded(timeInterval: 300)
-                    return
+                    return persistedId
                 }
 
-                let backoffExponent = Double(min(max(attempt - 1, 0), 4))
-                let waitMinutes = pow(2.0, backoffExponent)
-                let waitTime = min(TimeInterval.minutes(waitMinutes), TimeInterval.minutes(16))
+                let waitTime = max(retryDelay(attempt), 0)
                 try? await Task.sleep(nanoseconds: UInt64(waitTime * 1_000_000_000))
             }
         }
@@ -405,7 +420,7 @@ actor UnifiedUploader<Item: Sendable, Request: UploadableRequest>: Disposable {
         // retries" error would be bogus. Nor should the batch be persisted again: after
         // dispose the queue was just purged, so that would resurrect it, and after
         // expiry it is still persisted and runUploadLoop requeues it.
-        guard !disposed, !Task.isCancelled else { return }
+        guard !disposed, !Task.isCancelled else { return persistedId }
 
         let errorMessage = "Max retry attempts exceeded for chunk with priority \(chunk.priority)"
         let error = NSError(
@@ -415,13 +430,46 @@ actor UnifiedUploader<Item: Sendable, Request: UploadableRequest>: Disposable {
         )
         logger.postError(error)
 
-        _ = await persistentQueue.persistBatch(
-            chunk,
+        persistedId = await persistFailure(
+            of: chunk,
             attemptCount: attempt,
-            lastError: errorMessage
+            lastError: errorMessage,
+            replacing: persistedId
         )
 
         Sahha.scheduleBackgroundRefreshIfNeeded(timeInterval: 900)
+        return persistedId
+    }
+
+    /// Writes a chunk whose upload failed back to the dead-letter queue, in place
+    /// of the file that held it until now, and returns the ID of the file that
+    /// holds it afterwards.
+    ///
+    /// The failure used to be written as one more file, beside the one from when
+    /// the chunk was enqueued. Nothing was uploaded twice: a later read of the
+    /// queue queued both, the first was sent and the sent store dropped the
+    /// second. But every failure added a file, each took a wasted pass, and the
+    /// queue's statistics counted the chunk once per file.
+    ///
+    /// `chunk` holds only the requests still to send, so the file it replaces can
+    /// go, once the new one is written (see `replaceBatch`). If the write fails,
+    /// the old file still holds the chunk and its ID is returned.
+    private func persistFailure(
+        of chunk: UploadChunk<Request>,
+        attemptCount: Int,
+        lastError: String?,
+        replacing persistedId: String?
+    ) async -> String? {
+        // Teardown can interleave at any await since the caller last checked, and
+        // a disposed uploader's queue has just been purged.
+        guard !disposed else { return persistedId }
+        let replacementId = await persistentQueue.replaceBatch(
+            withId: persistedId,
+            with: chunk,
+            attemptCount: attemptCount,
+            lastError: lastError
+        )
+        return replacementId ?? persistedId
     }
 }
 
@@ -456,13 +504,19 @@ private actor PriorityChunkQueue<Request: UploadableRequest> {
     }
 
     /// Puts back a chunk taken by `dequeue()`, at the end of its priority's queue.
-    func requeue(_ item: QueuedChunk<Request>) {
-        storage[item.chunk.priority, default: []].append(item)
+    /// `persistedId` is the file that holds its batch now: a failed upload
+    /// replaces the file the chunk was dequeued with, and the chunk is then
+    /// tracked under the new ID, so that a later read of the dead-letter queue
+    /// finds it queued already.
+    func requeue(_ item: QueuedChunk<Request>, persistedId: String?) {
+        finish(item)
+        enqueue(item.chunk, persistedId: persistedId)
     }
 
     /// Done with a chunk taken by `dequeue()`: it was sent, or skipped as already
     /// sent, or failed and stays in the dead-letter queue. A later read of that
-    /// queue may queue it again.
+    /// queue may queue it again, under the ID of the file its failure was written
+    /// to.
     func finish(_ item: QueuedChunk<Request>) {
         if let persistedId = item.persistedId {
             tracked.remove(persistedId)

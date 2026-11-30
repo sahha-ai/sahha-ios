@@ -39,6 +39,45 @@ actor UnifiedDeadLetterQueue<Request: UploadableRequest> {
         attemptCount: Int = 0,
         lastError: String? = nil
     ) async -> String? {
+        guard let id = writeBatch(chunk, attemptCount: attemptCount, lastError: lastError) else {
+            return nil
+        }
+        await cleanupOldBatches()
+        return id
+    }
+
+    /// Stores `chunk` in place of the batch stored as `replacedId`. This is for a
+    /// batch whose upload failed: it is written back with what is left to send and
+    /// how its attempts went.
+    ///
+    /// A stored batch can't be changed, so the batch is written again, under a new
+    /// ID, and the old file is removed. It is removed only once the new one is
+    /// written: if the write fails, the old file still holds the batch.
+    ///
+    /// Returns the new ID, or nil if the batch could not be written.
+    func replaceBatch(
+        withId replacedId: String?,
+        with chunk: UploadChunk<Request>,
+        attemptCount: Int,
+        lastError: String?
+    ) async -> String? {
+        guard let id = writeBatch(chunk, attemptCount: attemptCount, lastError: lastError) else {
+            return nil
+        }
+        if let replacedId {
+            await removeBatch(withId: replacedId)
+        }
+        // After the removal, so that a full queue doesn't evict another batch to
+        // make room for one that only took the place of its own file.
+        await cleanupOldBatches()
+        return id
+    }
+
+    private func writeBatch(
+        _ chunk: UploadChunk<Request>,
+        attemptCount: Int,
+        lastError: String?
+    ) -> String? {
         let timestamp = Date().timeIntervalSince1970
         let id = UUID().uuidString
         let fileName = "batch_\(chunk.priority.rawValue)_\(timestamp)_\(id).json"
@@ -60,7 +99,6 @@ actor UnifiedDeadLetterQueue<Request: UploadableRequest> {
             let reason = lastError != nil ? "after failure" : "while offline"
             Sahha.log("[\(logLabel)] Stored batch with \(chunk.requests.count) items (\(reason), priority: \(chunk.priority), attempts: \(attemptCount))")
 
-            await cleanupOldBatches()
             return id
         } catch {
             Sahha.log("[\(logLabel)] Failed to persist batch: \(error.localizedDescription)")
