@@ -6,8 +6,53 @@ import HealthKit
 /// status, query execute/stop, and background delivery. Consolidates the
 /// per-file stores that previously lived in NonHealthKitSensorPermissionsTests,
 /// EnableSensorsTimeoutTests and SahhaTests.
+///
+/// It can also misbehave the way HealthKit did in a customer's app: with
+/// `extraCompletionCalls` set, every completion handler is called again after the call
+/// it is owed.
 final class RecordingHealthStore: HKHealthStore, @unchecked Sendable {
     private let lock = NSLock()
+
+    // MARK: - Repeated completions
+
+    private var _extraCompletionCalls = 0
+    private var _extraCompletionsDelivered = 0
+    private let extraCompletionQueue = DispatchQueue(label: "RecordingHealthStore.extraCompletions")
+
+    /// How many more times each completion handler is called after the call it is owed.
+    /// 0, the default, is a well-behaved store. The extra calls come later and from
+    /// another queue, so they land after the awaiting task has moved on, as the repeat
+    /// did in the field.
+    var extraCompletionCalls: Int {
+        get { lock.lock(); defer { lock.unlock() }; return _extraCompletionCalls }
+        set { lock.lock(); defer { lock.unlock() }; _extraCompletionCalls = newValue }
+    }
+
+    /// Extra completion calls made so far.
+    var extraCompletionsDelivered: Int {
+        lock.lock(); defer { lock.unlock() }
+        return _extraCompletionsDelivered
+    }
+
+    private struct Call: @unchecked Sendable {
+        let run: () -> Void
+    }
+
+    /// Calls a completion handler once, now, then `extraCompletionCalls` more times.
+    private func deliver(_ completion: @escaping () -> Void) {
+        completion()
+        let extras = extraCompletionCalls
+        guard extras > 0 else { return }
+        let call = Call(run: completion)
+        for _ in 0..<extras {
+            extraCompletionQueue.asyncAfter(deadline: .now() + 0.02) { [self] in
+                call.run()
+                lock.lock()
+                _extraCompletionsDelivered += 1
+                lock.unlock()
+            }
+        }
+    }
 
     // MARK: - Authorization requests
 
@@ -56,7 +101,7 @@ final class RecordingHealthStore: HKHealthStore, @unchecked Sendable {
         }
         lock.unlock()
         if completeNow {
-            completion(true, nil)
+            deliver { completion(true, nil) }
         }
     }
 
@@ -70,7 +115,7 @@ final class RecordingHealthStore: HKHealthStore, @unchecked Sendable {
         let completion = pendingCompletions.removeFirst()
         completedCount += 1
         lock.unlock()
-        completion(success, error)
+        deliver { completion(success, error) }
     }
 
     // MARK: - Authorization status
@@ -98,7 +143,7 @@ final class RecordingHealthStore: HKHealthStore, @unchecked Sendable {
         _statusRequests.append(typesToRead)
         let status = _statusToReturn
         lock.unlock()
-        completion(status, nil)
+        deliver { completion(status, nil) }
     }
 
     // MARK: - Queries
@@ -174,7 +219,7 @@ final class RecordingHealthStore: HKHealthStore, @unchecked Sendable {
             error = NSError(domain: "RecordingHealthStore.backgroundDelivery", code: 1)
         }
         lock.unlock()
-        completion(error == nil, error)
+        deliver { completion(error == nil, error) }
     }
 
     override func disableBackgroundDelivery(
@@ -185,7 +230,7 @@ final class RecordingHealthStore: HKHealthStore, @unchecked Sendable {
         _disabledBackgroundTypes.append(type)
         let error = _backgroundDeliveryError
         lock.unlock()
-        completion(error == nil, error)
+        deliver { completion(error == nil, error) }
     }
 
     override func disableAllBackgroundDelivery(
@@ -195,6 +240,6 @@ final class RecordingHealthStore: HKHealthStore, @unchecked Sendable {
         _disableAllBackgroundDeliveryCount += 1
         let error = _backgroundDeliveryError
         lock.unlock()
-        completion(error == nil, error)
+        deliver { completion(error == nil, error) }
     }
 }
