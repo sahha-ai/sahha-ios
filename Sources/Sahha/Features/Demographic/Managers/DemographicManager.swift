@@ -15,6 +15,8 @@ final class DemographicManager: DemographicManagerProtocol, Disposable {
         self.logger = logger
     }
 
+    /// The demographic as the API stores it: its last answer while that is fresh, else a new
+    /// read. Never the strings the app posted, which the API stores in its own form.
     func getDemographic() async throws -> SahhaDemographic {
         if let demographic = await cache.getDemographic() {
             return demographic
@@ -28,7 +30,7 @@ final class DemographicManager: DemographicManagerProtocol, Disposable {
         try await updateTaskActor.run {
             guard await self.cache.needsUpdate(comparedTo: demographic) else { return }
             try await self.demographicService.patchDemographic(demographic)
-            await self.cache.cacheDemographic(demographic)
+            await self.cache.didPost(demographic)
         }
     }
     

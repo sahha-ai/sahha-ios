@@ -196,7 +196,7 @@ struct DemographicNoContentTests {
         #expect(demographic == nil)
     }
 
-    @Test("Manager on 204: returns empty, caches it, and the HealthKit backfill PATCHes")
+    @Test("Manager on 204: returns empty, caches it, the HealthKit backfill PATCHes, and the next read is the API's")
     func managerBackfillsAfterNoContent() async throws {
         let transport = ScriptedTransport()
         transport.reply(status: 204)
@@ -223,6 +223,24 @@ struct DemographicNoContentTests {
         try await manager.updateDemographic(demographic)
 
         #expect(transport.requests.last == "PATCH /api/v1/profile/demographic")
-        #expect(try await manager.getDemographic() == SahhaDemographic(gender: "female", birthDate: "1990-01-01"))
+
+        // The read after the post asks the API and returns its stored form, not the posted strings.
+        transport.reply(status: 200, body: #"{"age":null,"gender":"Female","birthDate":"1990-01-01T00:00:00"}"#)
+        #expect(
+            try await manager.getDemographic()
+                == SahhaDemographic(gender: "Female", birthDate: "1990-01-01T00:00:00")
+        )
+        #expect(transport.requests.last == "GET /api/v1/profile/demographic")
+    }
+
+    @Test("Public getDemographic returns the API's stored form as it is")
+    func publicCallbackReturnsTheStoredForm() async throws {
+        let transport = ScriptedTransport()
+        // The development API's answer on 2026-11-30 for a profile posted as female, 1990-05-15.
+        transport.reply(status: 200, body: #"{"age":null,"gender":"Female","birthDate":"1990-05-15T00:00:00"}"#)
+
+        let (error, demographic) = await callPublicGetDemographic(transport)
+        #expect(error == nil)
+        #expect(demographic == SahhaDemographic(gender: "Female", birthDate: "1990-05-15T00:00:00"))
     }
 }

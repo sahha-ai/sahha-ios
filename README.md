@@ -261,6 +261,8 @@ if let profileToken = Sahha.profileToken {
 public static func getDemographic(callback: @escaping (String?, SahhaDemographic?) -> Void)
 ```
 
+The demographic comes back as Sahha stores it, whatever letter case or date format was posted: `gender` is `Male`, `Female` or `Gender Diverse`, and `birthDate` is a date-time such as `1990-05-20T00:00:00`.
+
 **Example usage**:
 
 ```swift
